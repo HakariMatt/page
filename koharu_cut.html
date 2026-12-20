@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Shimoe Koharu</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;700&display=swap" rel="stylesheet">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#fff;--fg:#000;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);overflow:hidden;touch-action:none;overscroll-behavior:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+canvas{display:block;width:100%;height:100%;cursor:none}
+#pauseBtn{position:fixed;top:calc(env(safe-area-inset-top,0px) + 8px);left:50%;transform:translateX(-50%);display:none;align-items:center;justify-content:center;width:44px;height:44px;border:2px solid var(--fg);border-radius:10px;background:var(--bg);color:var(--fg);font:bold 16px 'Noto Sans', sans-serif;cursor:pointer}
+#pauseBtn[hidden]{display:none}
+@media (pointer: coarse){#pauseBtn{display:flex}}
+#menu{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.78);font-family:'Noto Sans', sans-serif;color:var(--fg);touch-action:auto}
+#menu[hidden]{display:none}
+#menu .panel{background:var(--bg);border:2px solid var(--fg);border-radius:14px;padding:22px 26px;display:flex;flex-direction:column;gap:10px;min-width:210px;text-align:center}
+#menu h2{margin:0 0 6px;font-size:1.4rem}
+#menu button{font:inherit;padding:10px 14px;border:2px solid var(--fg);border-radius:8px;background:var(--bg);color:var(--fg);cursor:pointer}
+#menu button:active{background:var(--fg);color:var(--bg)}
+#menu label{display:flex;flex-direction:column;gap:6px;font-size:.9rem;margin-top:6px}
+#menu input[type=range]{width:100%;accent-color:#000;touch-action:auto}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<button id="pauseBtn" type="button" aria-label="Pause" hidden>❚❚</button>
+<div id="menu" hidden>
+  <div class="panel">
+    <h2>Paused</h2>
+    <button id="resumeBtn" type="button">Resume</button>
+    <button id="restartBtn" type="button">Restart</button>
+    <button id="homeBtn" type="button">Home</button>
+    <label>Music volume
+      <input id="vol" type="range" min="0" max="100" step="1">
+    </label>
+    <label>Sound volume
+      <input id="sfxVol" type="range" min="0" max="100" step="1">
+    </label>
+  </div>
+</div>
+<script>
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+let W, H, U, dpr;
+function resize() {
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  W = cv.clientWidth; H = cv.clientHeight; U = Math.min(W, H);
+  cv.width = W * dpr; cv.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+addEventListener('resize', resize); resize();
+
+// --- Sprites: drop your PNGs in ./sprites/ and tweak sizes here if needed ---
+const CFG = {
+  // Single image of the character holding the scissors.
+  // `height` is a fraction of the smaller screen side. `cutX`/`cutY` are the
+  // cutting point in source-image pixels, measured from the sprite's top-left.
+  character: { src: 'sprites/koharu.png', height: 0.36, cutX: 100, cutY: 344 },
+  // Image of the character with the scissors closed; shown briefly on each cut.
+  characterCut: { src: 'sprites/koharu-cut.png', height: 0.36, cutX: 100, cutY: 344 },
+  // One sprite per object kind.
+  objects: [
+    { src: 'sprites/object-1.png' },
+    { src: 'sprites/object-2.png' },
+  ],
+  objectSize: 2.6,   // drawn sprite diameter relative to the object's collision radius
+  cutFlash: 0.15,    // seconds the closed-scissors sprite stays visible after a cut
+  background: 'sprites/BG.jpg',  // cover-fit background image
+  bgm: 'sound/BGM.m4a',          // background music, looped
+  bgmVolume: 0.3,
+  sfxVolume: 0.3,
+  sounds: {
+    attack: ['sound/attack-1.ogg', 'sound/attack-2.ogg', 'sound/attack-3.mp3', 'sound/attack-4.ogg'],
+    frustrated: ['sound/frustrated-1.mp3', 'sound/frustrated-2.mp3'],
+    okeh: ['sound/okeh.mp3'],
+  },
+};
+function loadImg(src) { const im = new Image(); im.src = src; return im; }
+const charImg = loadImg(CFG.character.src);
+const charCutImg = loadImg(CFG.characterCut.src);
+const objImgs = CFG.objects.map(o => loadImg(o.src));
+const bgImg = loadImg(CFG.background);
+function ready(im) { return !!(im && im.complete && im.naturalWidth > 0); }
+
+const bgm = new Audio(CFG.bgm);
+bgm.loop = true; bgm.preload = 'auto'; bgm.volume = CFG.bgmVolume;
+function playBgm() { bgm.play().catch(() => {}); }
+playBgm();
+
+let sfxVolume = CFG.sfxVolume;
+const sfx = {};
+for (const [k, list] of Object.entries(CFG.sounds)) sfx[k] = list.map(src => { const a = new Audio(src); a.preload = 'auto'; return a; });
+const lastSfx = {};
+function playSfx(name) {
+  const pool = sfx[name]; if (!pool || !pool.length) return;
+  let i = Math.random() * pool.length | 0;
+  if (pool.length > 1 && i === lastSfx[name]) i = (i + 1 + (Math.random() * (pool.length - 1) | 0)) % pool.length;
+  lastSfx[name] = i;
+  const a = pool[i].cloneNode();
+  a.volume = sfxVolume;
+  a.play().catch(() => {});
+}
+
+const pauseBtn = document.getElementById('pauseBtn');
+const menu = document.getElementById('menu');
+const vol = document.getElementById('vol');
+vol.value = Math.round(CFG.bgmVolume * 100);
+vol.addEventListener('input', () => { bgm.volume = vol.value / 100; });
+const sfxVol = document.getElementById('sfxVol');
+sfxVol.value = Math.round(CFG.sfxVolume * 100);
+sfxVol.addEventListener('input', () => { sfxVolume = sfxVol.value / 100; });
+function pause() {
+  if (state !== 'play') return;
+  state = 'pause'; menu.hidden = false; pauseBtn.hidden = true;
+}
+function resume() {
+  if (state !== 'pause') return;
+  state = 'play'; menu.hidden = true; pauseBtn.hidden = false; playBgm();
+}
+function restart() {
+  state = 'start'; score = 0; lives = 3; objs = []; parts = []; me.snip = 0;
+  menu.hidden = true; pauseBtn.hidden = true;
+}
+pauseBtn.addEventListener('click', pause);
+document.getElementById('resumeBtn').addEventListener('click', resume);
+document.getElementById('restartBtn').addEventListener('click', restart);
+document.getElementById('homeBtn').addEventListener('click', () => {
+  window.location.href = 'index.html';
+});
+addEventListener('keydown', e => {
+  if (e.key === 'Escape') { e.preventDefault(); if (state === 'play') pause(); else if (state === 'pause') resume(); }
+});
+
+const pal = getComputedStyle(document.documentElement);
+let state = 'start', score = 0, lives = 3, best = 0, t = 0, spawnT = 0;
+let objs = [], parts = [];
+const me = { x: W / 2, y: H * 0.6, px: W / 2, py: H * 0.6, tx: W / 2, ty: H * 0.6, phase: 0, speed: 0, snip: 0 };
+let touchMode = false;
+
+// --- Input: one code path for mouse, touch and pen ---
+function setTarget(e) {
+  touchMode = e.pointerType === 'touch';
+  // On touch the character floats above the finger so the hand never hides her.
+  const off = touchMode ? U * 0.14 : 0;
+  me.tx = e.clientX; me.ty = e.clientY - off;
+}
+cv.addEventListener('pointerdown', e => {
+  cv.setPointerCapture(e.pointerId);
+  setTarget(e);
+  playBgm(); // browsers only allow audio after a user gesture
+  if (state !== 'play') { start(); }
+});
+cv.addEventListener('pointermove', setTarget);
+cv.addEventListener('contextmenu', e => e.preventDefault());
+
+function start() { state = 'play'; score = 0; lives = 3; objs = []; parts = []; spawnT = 0.5; t = 0; me.snip = 0; menu.hidden = true; pauseBtn.hidden = false; playSfx('okeh'); }
+
+// --- Spawning ---
+const cols = ['#ff5d73', '#ffb627', '#7bd389', '#4cc9f0', '#b388eb', '#ff8fab'];
+function spawn() {
+  const r = U * (0.045 + Math.random() * 0.03);
+  const g = H * 1.15;
+  const peak = H * (0.55 + Math.random() * 0.3);
+  const vy = -Math.sqrt(2 * g * peak);
+  const x = W * (0.15 + Math.random() * 0.7);
+  const tUp = -vy / g;
+  const vx = ((W * (0.2 + Math.random() * 0.6)) - x) / (tUp * 2);
+  const kind = Math.random() * CFG.objects.length | 0;
+  const col = cols[Math.random() * cols.length | 0];
+  objs.push({ x, y: H + r, vx, vy, r, rot: 0, vr: (Math.random() - .5) * 6, col, kind, g, half: 0 });
+}
+
+// --- Geometry ---
+function segDist(ax, ay, bx, by, px, py) {
+  const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+  let k = l2 ? ((px - ax) * dx + (py - ay) * dy) / l2 : 0;
+  k = Math.max(0, Math.min(1, k));
+  return Math.hypot(ax + k * dx - px, ay + k * dy - py);
+}
+function shape(o) {
+  const r = o.r; ctx.beginPath();
+  if (o.kind === 0) ctx.arc(0, 0, r, 0, 7);
+  else ctx.rect(-r, -r, 2 * r, 2 * r);
+  ctx.closePath(); ctx.fillStyle = o.col; ctx.fill();
+  ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,.25)'; ctx.stroke();
+}
+function drawObj(o) {
+  ctx.save(); ctx.translate(o.x, o.y);
+  if (o.half) {
+    ctx.rotate(o.cut); ctx.beginPath(); ctx.rect(o.half > 0 ? 0 : -o.r * 2, -o.r * 2, o.r * 2, o.r * 4); ctx.clip();
+    ctx.rotate(o.rot - o.cut);
+  } else ctx.rotate(o.rot);
+  const img = objImgs[o.kind];
+  if (ready(img)) {
+    const d = o.r * CFG.objectSize;
+    const sc = Math.min(d / img.naturalWidth, d / img.naturalHeight);
+    const w = img.naturalWidth * sc, h = img.naturalHeight * sc;
+    ctx.drawImage(img, -w / 2, -h / 2, w, h);
+  } else shape(o);
+  ctx.restore();
+}
+
+function cutObj(o, ang) {
+  for (const s of [-1, 1]) objs.push({ ...o, half: s, cut: ang, vx: o.vx + Math.cos(ang) * s * U * .25, vy: o.vy * .3 - U * .1, vr: o.vr + s * 2 });
+  objs.splice(objs.indexOf(o), 1);
+  me.snip = CFG.cutFlash;
+  playSfx('attack');
+  score++;
+  for (let i = 0; i < 8; i++) parts.push({ x: o.x, y: o.y, vx: (Math.random() - .5) * U, vy: (Math.random() - .7) * U, life: .5, col: o.col });
+  if (navigator.vibrate) navigator.vibrate(12);
+}
+
+// --- Character: sprite image when present, with a vector fallback until art is added ---
+function drawCharacter() {
+  const wantCut = me.snip > 0;
+  let img = wantCut ? charCutImg : charImg;
+  let conf = wantCut ? CFG.characterCut : CFG.character;
+  if (!ready(img)) { img = charImg; conf = CFG.character; }
+  if (ready(img)) {
+    const h = U * conf.height;
+    const w = h * (img.naturalWidth / img.naturalHeight);
+    // Put the sprite's cutting point (in sprite pixels) on the pointer.
+    const ox = conf.cutX / img.naturalWidth * w;
+    const oy = conf.cutY / img.naturalHeight * h;
+    ctx.save(); ctx.translate(me.x, me.y);
+    ctx.drawImage(img, -ox, -oy, w, h);
+    ctx.restore();
+  }
+}
+
+const ACCENT = '#ff90aa';
+function outlinedText(text, x, y) {
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = Math.max(1.5, U * .007);
+  ctx.strokeStyle = ACCENT;
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = '#fff';
+  ctx.fillText(text, x, y);
+  ctx.restore();
+}
+
+// --- Main loop ---
+let last = performance.now();
+function frame(now) {
+  let dt = Math.min((now - last) / 1000, 0.05); last = now;
+  if (state === 'pause') dt = 0;
+  t += dt;
+  // smoothed follow: snappy but not teleporting (also filters shaky fingers)
+  me.px = me.x; me.py = me.y;
+  const k = 1 - Math.exp(-dt * 28);
+  me.x += (me.tx - me.x) * k; me.y += (me.ty - me.y) * k;
+  me.speed = Math.hypot(me.x - me.px, me.y - me.py) / Math.max(dt, 1e-3);
+  me.phase += dt * (3 + Math.min(me.speed / U * 14, 18));
+  if (me.snip > 0) me.snip = Math.max(0, me.snip - dt);
+
+  ctx.clearRect(0, 0, W, H);
+  if (ready(bgImg)) {
+    const ir = bgImg.naturalWidth / bgImg.naturalHeight, sr = W / H;
+    let bw, bh;
+    if (sr > ir) { bw = W; bh = W / ir; } else { bh = H; bw = H * ir; }
+    ctx.drawImage(bgImg, (W - bw) / 2, (H - bh) / 2, bw, bh);
+  }
+  if (state === 'play') {
+    spawnT -= dt;
+    if (spawnT <= 0) { const n = 1 + (Math.random() < Math.min(.15 + t / 120, .5) ? 1 : 0); for (let i = 0; i < n; i++) spawn(); spawnT = Math.max(.45, 1.2 - t / 90); }
+  }
+  for (const o of objs.slice()) {
+    o.vy += o.g * dt;
+    o.x += o.vx * dt; o.y += o.vy * dt; o.rot += o.vr * dt;
+    if (state === 'play' && !o.half && segDist(me.px, me.py, me.x, me.y, o.x, o.y) < o.r + U * 0.03) { cutObj(o, Math.atan2(me.y - me.py, me.x - me.px) + Math.PI / 2); continue; }
+    if (o.y > H + o.r * 2 && o.vy > 0) { if (!o.half && state === 'play') { lives--; playSfx('frustrated'); if (lives <= 0) { state = 'over'; best = Math.max(best, score); pauseBtn.hidden = true; } } objs.splice(objs.indexOf(o), 1); }
+  }
+  for (const o of objs) drawObj(o);
+  for (const p of parts.slice()) { p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += H * dt; if (p.life <= 0) parts.splice(parts.indexOf(p), 1); else { ctx.globalAlpha = p.life * 2; ctx.fillStyle = p.col; ctx.fillRect(p.x, p.y, 5, 5); ctx.globalAlpha = 1; } }
+  drawCharacter();
+
+  const fs = U * .05, hy = U * .07;
+  ctx.textAlign = 'left'; ctx.font = `bold ${fs}px 'Noto Sans', sans-serif`;
+  outlinedText('Score ' + score, 16, hy);
+  // hearts inside a white box with an accent border, like the pause menu buttons
+  const hearts = '♥'.repeat(Math.max(lives, 0));
+  ctx.save();
+  const boxW = Math.ceil(ctx.measureText('♥♥♥').width) + 20;
+  const boxH = Math.ceil(fs * 1.15) + 12;
+  const bx = W - 16 - boxW, by = hy - fs * .9 - 6;
+  ctx.beginPath(); ctx.roundRect(bx, by, boxW, boxH, 8);
+  ctx.fillStyle = '#fff'; ctx.fill();
+  ctx.lineWidth = 2; ctx.strokeStyle = ACCENT; ctx.stroke();
+  ctx.fillStyle = ACCENT; ctx.textAlign = 'center';
+  ctx.fillText(hearts, bx + boxW / 2, hy);
+  ctx.restore();
+  if (state === 'start' || state === 'over') {
+    ctx.textAlign = 'center';
+    if (state !== 'start') { ctx.font = `bold ${U * .09}px 'Noto Sans', sans-serif`; outlinedText('Game over', W / 2, H * .35); }
+    ctx.font = `${U * .045}px 'Noto Sans', sans-serif`;
+    outlinedText(state === 'start' ? 'Move the scissors through the objects' : 'Score ' + score + ' · Best ' + best, W / 2, H * .35 + U * .08);
+    outlinedText('Tap to ' + (state === 'start' ? 'start' : 'play again'), W / 2, H * .35 + U * .15);
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

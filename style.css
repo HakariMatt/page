@@ -77,3 +77,11 @@ img.shake {
     letter-spacing: 0.5px;
     padding: 6px 12px;
 }
+
+.game {
+    color: white;
+    font-size: 2rem;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+    padding: 6px 12px;
+}
